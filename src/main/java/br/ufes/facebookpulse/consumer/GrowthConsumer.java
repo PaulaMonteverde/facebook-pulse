@@ -17,6 +17,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/** Reference from stage 1. Not started by App; active rules live in PulseTopology. */
+@Deprecated
 public final class GrowthConsumer implements Runnable {
     private record Snapshot(int comments, Instant observedAt) {}
 

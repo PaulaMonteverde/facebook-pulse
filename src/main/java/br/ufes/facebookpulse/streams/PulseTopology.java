@@ -13,7 +13,7 @@ import java.util.*;
 /** Event time is observadoEm. All durable processing state belongs to Kafka Streams. */
 public final class PulseTopology {
     public record Growth(FacebookPostEvent post, Instant start, Instant end, int delta) {}
-    public record History(FacebookPostEvent latest, Growth growth) {}
+    public record History(FacebookPostEvent latest, Growth growth, boolean first, boolean emit, boolean highEntered) {}
     public record Occurrence(String postId, String pageId, Instant time) {}
     public record TrendState(Map<String, Occurrence> posts, Instant watermark, Instant lastAlert, boolean emit) {}
     public record BurstState(Map<String, String> posts, boolean emitted, boolean emit, Instant time) {}
@@ -31,12 +31,37 @@ public final class PulseTopology {
                 .filter((k, p) -> valid(p))
                 .selectKey((k, p) -> p.pageId() + "/" + p.postId());
 
-        KStream<String, FacebookPostEvent> high = posts.filter((k, p) ->
-                p.numeroReacoes() >= c.highEngagementReactions() || p.numeroComentarios() >= c.highEngagementComments());
-        alerts(high.mapValues(p -> alert("HIGH_ENGAGEMENT", p, "Post com alto engajamento",
-                Map.of("reacoes", p.numeroReacoes(), "comentarios", p.numeroComentarios()))));
+        // Persistent identity store: membership is deduplication, not an aggregate detection rule.
+        // Same/older observations are discarded before any rule can generate another alert.
+        KStream<String, History> history = posts.groupByKey(Grouped.with(Serdes.String(), postSerde))
+                .aggregate(() -> new History(null, null, false, false, false),
+                        (key, p, old) -> history(old, p, c),
+                        Materialized.<String, History, org.apache.kafka.streams.state.KeyValueStore<org.apache.kafka.common.utils.Bytes, byte[]>>as("observations-by-post")
+                                .withKeySerde(Serdes.String()).withValueSerde(new JsonSerde<>(History.class)))
+                .toStream().filter((key, state) -> state.emit());
+        history.filter((key, state) -> state.first()).mapValues(state -> PrimitiveEvent.newPost(state.latest()))
+                .selectKey((key, event) -> event.pageId()).mapValues(Json::write)
+                .to(KafkaSupport.PRIMITIVES_TOPIC, Produced.with(Serdes.String(), Serdes.String()));
 
-        KStream<String, FacebookPostEvent> keywords = posts.flatMap((k, p) -> c.keywords().stream()
+        // Primitive occurrences cross Kafka before feeding the composition rules.
+        KStream<String, FacebookPostEvent> newPosts = b.stream(KafkaSupport.PRIMITIVES_TOPIC,
+                Consumed.with(Serdes.String(), new JsonSerde<>(PrimitiveEvent.class))
+                        .withTimestampExtractor((record, partitionTime) -> {
+                            var event = (PrimitiveEvent) record.value();
+                            return event == null || event.detectadoEm() == null ? Math.max(0, record.timestamp())
+                                    : event.detectadoEm().toEpochMilli();
+                        }))
+                .filter((key, event) -> event != null && "NEW_POST".equals(event.tipo()) && valid(event.post()))
+                .mapValues(PrimitiveEvent::post).selectKey((key, post) -> post.pageId() + "/" + post.postId());
+
+        KStream<String, FacebookPostEvent> high = history.mapValues(History::latest).filter((key, p) -> high(p, c));
+        alerts(history.filter((key, state) -> state.highEntered()).mapValues(state -> {
+            var p = state.latest();
+            return alert("HIGH_ENGAGEMENT", p, "Post entrou em alto engajamento",
+                    Map.of("reacoes", p.numeroReacoes(), "comentarios", p.numeroComentarios()));
+        }));
+
+        KStream<String, FacebookPostEvent> keywords = newPosts.flatMap((k, p) -> c.keywords().stream()
                 .map(s -> s.toLowerCase(Locale.ROOT)).distinct()
                 .filter(s -> (p.titulo() + " " + p.texto()).toLowerCase(Locale.ROOT).contains(s))
                 .map(s -> KeyValue.pair(s, p)).toList());
@@ -54,10 +79,7 @@ public final class PulseTopology {
                         state.posts().values().stream().map(Occurrence::pageId).distinct().sorted().toList(), state.watermark()))
                 .mapValues(Json::write).to(KafkaSupport.TRENDS_TOPIC, Produced.with(Serdes.String(), Serdes.String()));
 
-        KStream<String, Growth> growth = posts.groupByKey(Grouped.with(Serdes.String(), postSerde))
-                .aggregate(() -> new History(null, null), (key, p, old) -> history(old, p, c),
-                        Materialized.with(Serdes.String(), new JsonSerde<>(History.class)))
-                .toStream().filter((k, h) -> h.growth() != null).mapValues(History::growth);
+        KStream<String, Growth> growth = history.filter((k, h) -> h.growth() != null).mapValues(History::growth);
         alerts(growth.mapValues(g -> alert("RAPID_GROWTH", g.post(), "Post crescendo rapidamente", interval(g))));
 
         // New situation 1: two independent streams joined by post and identical observation time.
@@ -67,7 +89,7 @@ public final class PulseTopology {
                 StreamJoined.with(Serdes.String(), growthSerde, postSerde)).filter((k, v) -> v != null));
 
         // New situation 2: unique posts per page in a fixed time window. One alert per window.
-        posts.groupBy((key, p) -> p.pageId(), Grouped.with(Serdes.String(), postSerde))
+        newPosts.groupBy((key, p) -> p.pageId(), Grouped.with(Serdes.String(), postSerde))
                 .windowedBy(TimeWindows.ofSizeWithNoGrace(c.trendWindow()))
                 .aggregate(() -> new BurstState(Map.of(), false, false, Instant.EPOCH), (page, p, old) -> {
                     Map<String, String> ids = new HashMap<>(old.posts()); ids.put(p.postId(), p.postId());
@@ -96,17 +118,20 @@ public final class PulseTopology {
 
     static boolean valid(FacebookPostEvent p) {
         return p != null && p.postId() != null && !p.postId().isBlank() && p.pageId() != null
-                && p.observadoEm() != null && p.observadoEm().toEpochMilli() >= 0
+                && !p.pageId().isBlank() && p.observadoEm() != null && p.observadoEm().toEpochMilli() >= 0
                 && p.numeroComentarios() >= 0 && p.numeroReacoes() >= 0;
+    }
+    private static boolean high(FacebookPostEvent p, AppConfig c) {
+        return p.numeroReacoes() >= c.highEngagementReactions() || p.numeroComentarios() >= c.highEngagementComments();
     }
     static History history(History old, FacebookPostEvent p, AppConfig c) {
         FacebookPostEvent prev = old.latest();
-        if (prev != null && !p.observadoEm().isAfter(prev.observadoEm())) return new History(prev, null);
+        if (prev != null && !p.observadoEm().isAfter(prev.observadoEm())) return new History(prev, null, false, false, false);
         Growth g = null;
         if (prev != null && Duration.between(prev.observadoEm(), p.observadoEm()).compareTo(c.rapidGrowthWindow()) <= 0
                 && p.numeroComentarios() - prev.numeroComentarios() >= c.rapidGrowthComments())
             g = new Growth(p, prev.observadoEm(), p.observadoEm(), p.numeroComentarios() - prev.numeroComentarios());
-        return new History(p, g);
+        return new History(p, g, prev == null, true, high(p, c) && (prev == null || !high(prev, c)));
     }
     static TrendState trend(TrendState old, FacebookPostEvent p, AppConfig c) {
         Instant now = p.observadoEm().isAfter(old.watermark()) ? p.observadoEm() : old.watermark();

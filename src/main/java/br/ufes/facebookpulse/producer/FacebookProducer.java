@@ -27,7 +27,9 @@ public final class FacebookProducer implements Runnable {
                     try {
                         List<FacebookPostEvent> posts = facebookClient.fetchNewPosts(pageId, config.facebookLimit());
                         for (FacebookPostEvent post : posts) {
-                            producer.send(new ProducerRecord<>(KafkaSupport.POSTS_TOPIC, post.postId(), Json.write(post))).get();
+                            var metadata = producer.send(new ProducerRecord<>(KafkaSupport.POSTS_TOPIC, post.pageId(), Json.write(post))).get();
+                            System.out.printf("[PRODUCER %s] page=%s partition=%d offset=%d%n",
+                                    config.instanceId(), pageId, metadata.partition(), metadata.offset());
                         }
                         producer.flush();
                         System.out.printf("[PRODUCER] Página %s -> %d posts publicados em %s%n",

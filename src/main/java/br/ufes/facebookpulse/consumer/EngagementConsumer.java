@@ -16,6 +16,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+/** Reference from stage 1. Not started by App; active rules live in PulseTopology. */
+@Deprecated
 public final class EngagementConsumer implements Runnable {
     private final AppConfig config;
 

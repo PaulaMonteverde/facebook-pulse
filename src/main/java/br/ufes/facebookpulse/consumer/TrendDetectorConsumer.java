@@ -15,6 +15,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
+/** Reference from stage 1. Not started by App; active rules live in PulseTopology. */
+@Deprecated
 public final class TrendDetectorConsumer implements Runnable {
     private record Occurrence(String postId, String pageId, Instant observedAt) {}
 

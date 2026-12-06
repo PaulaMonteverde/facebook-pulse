@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+/** Reference from stage 1. Not started by App; active rules live in PulseTopology. */
+@Deprecated
 public final class KeywordConsumer implements Runnable {
     private final AppConfig config;
 

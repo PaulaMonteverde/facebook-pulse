@@ -2,6 +2,8 @@
 
 Monitoramento de publicações de uma Página do Facebook com análise de eventos,
 estado persistente do Kafka Streams e painel Web em português. Java 17+, Maven e Docker Compose.
+A demonstração distribuída usa três brokers, dois produtores, duas JVMs de Streams
+e um processo separado para o painel. Os tópicos têm seis partições e três réplicas.
 
 ## Executar a demonstração
 
@@ -9,24 +11,36 @@ estado persistente do Kafka Streams e painel Web em português. Java 17+, Maven 
 cp .env.example .env
 # mantenha FACEBOOK_MODE=mock para demonstrar sem credenciais
 # se já existir .env, edite-o em vez de sobrescrever suas configurações
-docker compose up -d
-mvn test
-mvn compile exec:java
+mvn package
+docker compose --profile demo up -d --build
 ```
 
 Abra **http://localhost:8080**. O painel consulta `/api/events` a cada 2 segundos,
-mostra o estado do Streams, filtros por situação e as evidências de cada detecção.
-`WEB_PORT` altera a porta. O servidor escuta apenas na interface local.
+mostra filtros por classificação (simples/complexo), por situação e as evidências de cada detecção.
+No modo distribuído, o estado exibido é `PROCESSAMENTO EXTERNO`; confira as duas
+instâncias com `docker compose logs streams-1 streams-2`. A porta 8080 é publicada
+apenas na interface local do computador.
 As dependências são baixadas pelo Maven na primeira execução.
 
 O primeiro ciclo mock gera palavras monitoradas, alto engajamento, tendência e
-concentração de posts. Após 30 segundos, o segundo ciclo gera crescimento rápido,
-post viral e sobreposição de intervalos de crescimento. São cinco posts distintos;
-atualizações não contam como novos posts. O mock é sintético e não acessa o Facebook.
+concentração de posts. Após o intervalo de consulta (10 segundos no Compose), o segundo ciclo gera crescimento rápido,
+post viral e sobreposição de intervalos de crescimento. São cinco posts distintos por página;
+atualizações não contam como novos posts. Os dois produtores dividem seis páginas simuladas. O mock é sintético e não acessa o Facebook.
 
 O Java lê `.env` automaticamente; variáveis do sistema têm prioridade.
-Ctrl+C encerra a aplicação; `docker compose stop` para o broker.
-Os scripts `bash run.sh` e `./run.ps1` também iniciam a aplicação.
+`docker compose --profile demo stop` encerra os serviços sem apagar os volumes.
+Não use `down -v` para uma parada normal: essa opção apaga o histórico e o estado.
+
+Para executar a aplicação em uma única JVM, mantenha apenas os brokers do Compose
+ativos e execute `mvn compile exec:java` com `APP_ROLE=all` (padrão). Os scripts
+`bash run.sh` e `./run.ps1` também iniciam esse modo. Ctrl+C encerra a JVM.
+Evite iniciar simultaneamente o modo `all` e os workers do perfil `demo`.
+
+`APP_ROLE` separa `producer`, `streams` e `dashboard`. As duas instâncias de Streams
+usam o mesmo `STREAMS_APPLICATION_ID`, mas diretórios de estado diferentes. O Kafka
+distribui as tarefas entre elas; uma instância assume as partições da outra quando
+ela encerra. Os logs `[ASSIGNMENT ...]` mostram as tarefas ativas por JVM.
+`FACEBOOK_PAGE_IDS` divide a coleta entre produtores, e `INSTANCE_ID` identifica cada processo.
 
 ## Requisitos e regras do Projeto 2
 
@@ -40,10 +54,20 @@ Os scripts `bash run.sh` e `./run.ps1` também iniciam a aplicação.
 | Operações stateful | `aggregate`, `join`, `TimeWindows`, `JoinWindows` | estado por post, palavra, página e janelas |
 | Arquitetura Web | servidor HTTP Java + HTML/CSS/JS | painel local com atualização automática |
 
-As regras simples da etapa 1 também foram migradas: `KEYWORD_DETECTED`,
+As regras de detecção da etapa 1 também foram migradas: `KEYWORD_DETECTED`,
 `HIGH_ENGAGEMENT` (reações ≥ 500 ou comentários ≥ 100) e `RAPID_GROWTH`
 (aumento ≥ 50 comentários entre observações consecutivas em até 10 minutos).
 Os consumidores antigos permanecem como referência, mas não são iniciados pela aplicação.
+
+### Eventos simples e complexos
+
+`NEW_POST` é um evento **SIMPLES**, com identidade `NEW_POST:página:post`, publicado
+em `facebook.primitives` somente na primeira observação do post. A identidade fica
+em um store persistente do Streams e é restaurada pelo changelog após redistribuição
+de tarefas. O evento indica primeira detecção, que pode ocorrer depois da publicação.
+As regras de palavras, tendência e concentração consomem esses eventos pelo Kafka.
+Os sete tipos de alerta e tendência são classificados como **COMPLEXO** (derivados).
+Alto engajamento é emitido na entrada no limiar; crescimento usa novas observações.
 
 ### Álgebra de Allen
 
@@ -67,17 +91,22 @@ chegaram a uma taxa constante entre consultas.
 
 ```text
 Facebook Graph API / Mock
-         ↓ FacebookProducer
+         ↓ FacebookProducer (2 processos)
     facebook.posts
-         ↓ PulseTopology (Kafka Streams)
-    facebook.alerts + facebook.trends
+         ↓ PulseTopology (2 JVMs no mesmo grupo)
+    facebook.primitives (NEW_POST, simples)
+         ↓ regras de composição + regras sobre novas observações
+    facebook.alerts + facebook.trends (complexos)
          ↓ OutputConsumer (read_committed)
     console + projeção local dos 200 eventos mais recentes
          ↓ GET /api/events
     painel Web
 ```
 
-A aplicação cria os três tópicos antes de iniciar. A chave de processamento de posts
+A aplicação cria os quatro tópicos antes de iniciar, validando partições e réplicas.
+Um cluster com tópicos de configuração antiga exige migração explícita; a aplicação
+não apaga dados para ajustá-los. O Compose mantém volumes persistentes para os brokers
+e diretórios próprios para os dois workers. A chave de processamento de posts
 inclui página e post; Streams reparticiona por palavra ou página conforme necessário.
 O estado dos agregados e joins usa stores locais e changelogs do Kafka.
 `STREAMS_APPLICATION_ID` identifica a aplicação e seus offsets; mantenha-o para
@@ -100,9 +129,26 @@ Os limiares existentes do `.env` são reutilizados: `TREND_MIN_POSTS` e
 ## Testes e roteiro de apresentação
 
 `mvn test` executa os testes da integração Facebook simulada, da topologia real com
-`TopologyTestDriver` e do servidor HTTP. Não exige broker nem token. Os testes
+`TopologyTestDriver` e do servidor HTTP. Não exige broker nem token; o teste distribuído é ignorado por padrão. Os testes
 cobrem contagem distinta, expiração, cooldown, joins, timestamps atrasados, isolamento
 por página, overlaps e rejeição de meets, além do histórico limitado do painel.
+
+Para testar distribuição real, restauração de estado e ausência de duplicação de
+`NEW_POST` depois da saída de um worker, mantenha os três brokers ativos e execute:
+
+```bash
+mvn package
+RUN_KAFKA_INTEGRATION=true mvn -Dtest=DistributedIntegrationTest test
+```
+
+O teste inicia duas JVMs separadas, usa dois produtores, verifica as réplicas em ISR,
+cobre as seis partições e os oito tipos de evento, encerra um worker e confirma a
+continuidade no sobrevivente. Evidências ficam em `target/smoke-*/assignment.txt`,
+`results.json` e logs de cada JVM. O teste exige acesso às portas locais dos brokers;
+execute-o sem isolamento de rede. Ele adiciona eventos sintéticos ao cluster.
+Para evitar processamento concorrente dos mesmos tópicos por application IDs distintos,
+pare os serviços do perfil demo durante esse teste:
+`docker compose stop producer-1 producer-2 streams-1 streams-2 dashboard`.
 
 1. Inicie o Kafka e a aplicação em mock; abra o painel.
 2. Mostre a tendência formada por cinco publicações e a concentração por página.
@@ -111,16 +157,17 @@ por página, overlaps e rejeição de meets, além do histórico limitado do pai
 5. Mostre `PulseTopology.java` para identificar filters, maps, agregações e joins.
 
 O mock volta ao ciclo inicial quando a aplicação reinicia. Para uma nova demonstração
-com estado independente, use outro `STREAMS_APPLICATION_ID`; eventos antigos continuam
+com estado independente, use um cluster e estado isolados. Um novo `STREAMS_APPLICATION_ID` relê as entradas; eventos antigos continuam
 nos tópicos e podem reaparecer no painel durante a leitura inicial.
 
 ## Conectar a Página real
 
-Edite `.env`:
+Edite `.env` para execução local (o Compose fixa o modo mock):
 
 ```env
 FACEBOOK_MODE=graph
 FACEBOOK_PAGE_ID=ID_NUMERICO_DA_PAGINA
+FACEBOOK_PAGE_IDS=ID_NUMERICO_DA_PAGINA
 FACEBOOK_PAGE_ACCESS_TOKEN=TOKEN_DE_ACESSO_DA_PAGINA
 FACEBOOK_GRAPH_VERSION=v24.0
 FACEBOOK_POLL_SECONDS=30
@@ -151,24 +198,31 @@ Referências oficiais:
 
 - O Graph Client consulta apenas a primeira página dos últimos `FACEBOOK_LIMIT` posts
   (máximo 100), sem histórico completo nem scraping.
-- Snapshots são republicados a cada consulta. Palavras e alto engajamento podem
-  emitir novamente; exactly-once do Streams não deduplica eventos enviados novamente pelo produtor.
+- Snapshots são republicados a cada consulta. A identidade persistente impede novos
+  `NEW_POST` para o mesmo post; observações repetidas ou anteriores são descartadas.
+  Alto engajamento pode emitir novamente se o post sair e voltar a entrar no limiar.
 - O crescimento compara observações consecutivas, sem somar todo o crescimento na janela.
 - JSON inválido na entrada interrompe o Streams; não há fila de mensagens inválidas nesta versão.
 - O painel reconstrói sua projeção lendo os tópicos desde o início com grupo próprio;
   apresenta os últimos 200 eventos recebidos, não um banco de dados histórico.
 - Agregados por post e palavra permanecem no estado local; para grandes volumes,
   planeje expiração de chaves inativas, retenção e paginação do histórico.
-- O broker de demonstração não possui volume persistente; recriá-lo pode apagar eventos.
-  Não reutilize estado local antigo com um broker vazio; use novo application ID/diretório.
+- Os três brokers e os workers possuem volumes persistentes. Apagar volumes é destrutivo.
+  Não reutilize estado local antigo com um broker vazio; isole o cluster e seus diretórios.
 - Acesso real depende do token autorizado da Página. Os testes automatizados usam dados simulados.
 
 Referência técnica: [DSL do Kafka Streams](https://kafka.apache.org/documentation/streams/developer-guide/dsl-api/).
 
 ## Validação realizada
 
-15 testes passaram (4 do cliente Facebook, 10 da topologia e 1 do servidor HTTP),
-com Java 21 e compilação configurada para Java 17. O fluxo com broker Kafka local e
-produtor mock confirmou os sete tipos de evento na API, com Streams em RUNNING.
-A sintaxe do JavaScript foi verificada com Node; a aparência do painel ainda precisa
-de conferência em navegador, indisponível no ambiente de execução.
+Em 06/12/2026, os 21 testes locais passaram (5 do cliente Facebook, 15 da topologia
+e 1 do servidor HTTP). O teste distribuído também passou com três brokers reais,
+duas JVMs, seis partições e três réplicas: detectou os oito tipos, contabilizou
+36 eventos simples únicos e nenhuma duplicação após a saída de um worker.
+Evidência desta execução: `target/smoke-efb50d5a/results.json` e `assignment.txt`.
+Os testes usam dados simulados; acesso real à Meta depende das credenciais da Página.
+
+O perfil Docker `demo` foi iniciado com os oito serviços ativos e tarefas em ambas
+as instâncias de Streams. O HTML e `/api/events` responderam com sucesso; a API
+apresentou os oito tipos e as duas classificações. A conferência visual em navegador
+ficou pendente porque não há navegador conectado nesta sessão.

@@ -18,7 +18,7 @@ class PulseTopologyTest {
     @TempDir Path temp;
     TopologyTestDriver driver;
     TestInputTopic<String, FacebookPostEvent> input;
-    TestOutputTopic<String, String> alerts, trends;
+    TestOutputTopic<String, String> alerts, trends, primitives;
     static final Instant BASE = Instant.parse("2026-12-06T12:00:00Z");
     @BeforeEach void open() {
         AppConfig c = new AppConfig("dummy:9092", "mock", List.of("page"), Duration.ofSeconds(30), 25,
@@ -32,6 +32,7 @@ class PulseTopologyTest {
         driver = new TopologyTestDriver(PulseTopology.build(c), props);
         input = driver.createInputTopic(KafkaSupport.POSTS_TOPIC, new StringSerializer(), new JsonSerde<>(FacebookPostEvent.class).serializer());
         alerts = driver.createOutputTopic(KafkaSupport.ALERTS_TOPIC, new StringDeserializer(), new StringDeserializer());
+        primitives = driver.createOutputTopic(KafkaSupport.PRIMITIVES_TOPIC, new StringDeserializer(), new StringDeserializer());
         trends = driver.createOutputTopic(KafkaSupport.TRENDS_TOPIC, new StringDeserializer(), new StringDeserializer());
     }
     @AfterEach void close() { if (driver != null) driver.close(); }
@@ -87,6 +88,41 @@ class PulseTopologyTest {
         post("a",0,0,10);post("b",10,0,10);post("a",10,60,10);post("b",20,60,10);
         post("c","other",25,0,10);post("d",30,0,10);post("c","other",35,60,10);post("d",40,60,10);
         assertEquals(0,count(events(),"OVERLAPPING_GROWTH"));
+    }
+    @Test void primitiveIdentifiesIndividualPostWithoutCountRule() {
+        post("a",0,0,0);
+        var primitive=Json.read(primitives.readValue(),JsonNode.class);
+        assertEquals("NEW_POST",primitive.path("tipo").asText());
+        assertEquals("SIMPLES",primitive.path("classificacao").asText());
+        assertEquals("NEW_POST:page:a",primitive.path("eventId").asText());
+        post("a",1,0,0); post("a",1,70,650); post("a",0,80,650);
+        assertTrue(primitives.isEmpty());
+        assertEquals(1,count(events(),"KEYWORD_DETECTED"));
+    }
+    @Test void primitiveIdentityIncludesPageAndSurvivesUpdates() {
+        post("same","one",0,0,0); post("same","two",1,0,0); post("same","one",2,0,0);
+        var values=primitives.readValuesToList(); assertEquals(2,values.size());
+        assertNotEquals(Json.read(values.get(0),JsonNode.class).path("eventId"),
+                Json.read(values.get(1),JsonNode.class).path("eventId"));
+    }
+    @Test void complexThresholdEmitsOnEntryAndCanRearmAfterExit() {
+        post("a",0,0,650);post("a",1,0,650);post("a",1,0,650);
+        var first=events();assertEquals(1,count(first,"HIGH_ENGAGEMENT"));
+        assertTrue(first.stream().allMatch(e->"COMPLEXO".equals(e.path("classificacao").asText())));
+        post("a",2,0,10);post("a",3,0,650);
+        assertEquals(1,count(events(),"HIGH_ENGAGEMENT"));
+        assertEquals(1,primitives.getQueueSize());
+    }
+    @Test void repeatedSnapshotCannotDuplicateGrowthOrViral() {
+        post("a",0,0,650);post("a",10,60,650);post("a",10,60,650);post("a",11,60,650);
+        var es=events();assertEquals(1,count(es,"RAPID_GROWTH"));assertEquals(1,count(es,"VIRAL_POST"));
+    }
+    @Test void postArrivingInNewWindowIsNotANewPublicationAgain() {
+        for(int i=0;i<5;i++)post("p"+i,i,0,0);
+        events();trends.readValuesToList();primitives.readValuesToList();
+        for(int i=0;i<5;i++)post("p"+i,601+i,0,0);
+        assertTrue(primitives.isEmpty());assertTrue(trends.isEmpty());
+        assertEquals(0,count(events(),"PAGE_ACTIVITY_BURST"));
     }
     @Test void ignoresTombstones() { input.pipeInput("a",null,BASE); assertTrue(alerts.isEmpty()); }
 }

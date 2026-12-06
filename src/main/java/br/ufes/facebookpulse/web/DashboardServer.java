@@ -17,7 +17,7 @@ public final class DashboardServer implements AutoCloseable {
     private volatile String streamsState = "CREATED";
     private long total;
     public DashboardServer(int port) throws IOException {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        server = HttpServer.create(new InetSocketAddress(System.getenv().getOrDefault("WEB_BIND_ADDRESS", "127.0.0.1"), port), 0);
         server.setExecutor(executor);
         server.createContext("/api/events", exchange -> {
             if (!exchange.getRequestMethod().equals("GET")) { respond(exchange, 405, "text/plain", "Método não permitido".getBytes(StandardCharsets.UTF_8)); return; }

@@ -22,15 +22,22 @@ public record AppConfig(
         Duration trendWindow,
         Duration trendCooldown
 ) {
-    public String streamsApplicationId() { return env("STREAMS_APPLICATION_ID", "facebook-pulse-v2"); }
+    public String streamsApplicationId() { return env("STREAMS_APPLICATION_ID", "facebook-pulse-v3"); }
     public String streamsStateDir() { return env("STREAMS_STATE_DIR", "target/kafka-streams"); }
     public int webPort() { return intEnv("WEB_PORT", 8080); }
 
+    public String role() { return env("APP_ROLE", "all").toLowerCase(java.util.Locale.ROOT); }
+    public String instanceId() { return env("INSTANCE_ID", "local"); }
+    public int streamThreads() { return intEnv("STREAMS_THREADS", 1); }
+    public int topicPartitions() { return intEnv("KAFKA_PARTITIONS", 6); }
+    public short replicationFactor() { return (short) intEnv("KAFKA_REPLICATION_FACTOR", 3); }
+    public String dashboardGroup() { return env("DASHBOARD_GROUP", "dashboard-" + instanceId()); }
+
     public static AppConfig fromEnv() {
         return new AppConfig(
-                env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+                env("KAFKA_BOOTSTRAP_SERVERS", "localhost:19092,localhost:29092,localhost:39092"),
                 env("FACEBOOK_MODE", "mock"),
-                List.of(env("FACEBOOK_PAGE_ID", "mock-page")),
+                csv("FACEBOOK_PAGE_IDS", env("FACEBOOK_PAGE_ID", "mock-page")),
                 Duration.ofSeconds(intEnv("FACEBOOK_POLL_SECONDS", 30)),
                 intEnv("FACEBOOK_LIMIT", 25),
                 env("FACEBOOK_PAGE_ID", ""),

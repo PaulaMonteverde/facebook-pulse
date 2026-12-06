@@ -9,12 +9,12 @@ import java.util.List;
 import java.util.Map;
 
 public final class MockFacebookClient implements FacebookClient {
-    private int tick = 0;
+    private final Map<String, Integer> ticks = new HashMap<>();
     private final Map<String, Integer> comments = new HashMap<>();
 
     @Override
     public List<FacebookPostEvent> fetchNewPosts(String pageId, int limit) {
-        tick++;
+        int tick = ticks.merge(pageId, 1, Integer::sum);
         List<FacebookPostEvent> result = new ArrayList<>();
         Instant observed = Instant.now();
 

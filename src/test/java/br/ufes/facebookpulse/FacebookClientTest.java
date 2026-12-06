@@ -25,6 +25,13 @@ class FacebookClientTest {
   assertEquals(70,next.get(0).numeroComentarios()-first.get(0).numeroComentarios());
   assertEquals(650,first.get(1).numeroReacoes());
  }
+ @Test void mockPagesHaveIndependentObservationCycles() {
+  var client=new MockFacebookClient();
+  var a=client.fetchNewPosts("a",25);var b=client.fetchNewPosts("b",25);
+  assertEquals(a.get(0).numeroComentarios(),b.get(0).numeroComentarios());
+  assertEquals(70,client.fetchNewPosts("a",25).get(0).numeroComentarios()-a.get(0).numeroComentarios());
+  assertEquals(70,client.fetchNewPosts("b",25).get(0).numeroComentarios()-b.get(0).numeroComentarios());
+ }
  @Test void failsEarlyWithoutCredentials() {
   assertThrows(IllegalArgumentException.class,()->new FacebookGraphClient("","","v24.0"));
  }
