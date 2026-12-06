@@ -16,12 +16,13 @@ public final class MockFacebookClient implements FacebookClient {
     public List<FacebookPostEvent> fetchNewPosts(String pageId, int limit) {
         tick++;
         List<FacebookPostEvent> result = new ArrayList<>();
+        Instant observed = Instant.now();
 
         // 5 posts contendo OpenAI -> permite disparar TRENDING_TOPIC rapidamente.
         for (int i = 1; i <= 5 && i <= limit; i++) {
             String id = pageId + "_mock-openai-" + i;
             int previous = comments.getOrDefault(id, i * 5);
-            int current = previous + (tick == 2 && i == 1 ? 70 : 3);
+            int current = previous + (tick == 2 && i <= 2 ? 70 : 3);
             comments.put(id, current);
 
             result.add(new FacebookPostEvent(
@@ -35,7 +36,7 @@ public final class MockFacebookClient implements FacebookClient {
                     current,
                     "https://www.facebook.com/r/" + pageId + "/comments/" + id,
                     Instant.now().minusSeconds(60L * i),
-                    Instant.now()
+                    observed.plusMillis(i)
             ));
         }
 

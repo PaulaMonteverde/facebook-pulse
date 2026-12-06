@@ -22,6 +22,10 @@ public record AppConfig(
         Duration trendWindow,
         Duration trendCooldown
 ) {
+    public String streamsApplicationId() { return env("STREAMS_APPLICATION_ID", "facebook-pulse-v2"); }
+    public String streamsStateDir() { return env("STREAMS_STATE_DIR", "target/kafka-streams"); }
+    public int webPort() { return intEnv("WEB_PORT", 8080); }
+
     public static AppConfig fromEnv() {
         return new AppConfig(
                 env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),

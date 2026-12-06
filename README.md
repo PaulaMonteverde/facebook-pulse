@@ -1,25 +1,118 @@
-# FacebookPulse — Java + Apache Kafka
+# FacebookPulse — Projeto 2 · Kafka Streams + Web
 
-Projeto acadêmico que observa publicações de uma Página administrada por você.
-Java 17 ou superior, Maven 3.9 e Docker com Compose são necessários.
-Não usa perfil pessoal, grupos, scraping ou busca em todas as Páginas públicas.
+Monitoramento de publicações de uma Página do Facebook com análise de eventos,
+estado persistente do Kafka Streams e painel Web em português. Java 17+, Maven e Docker Compose.
 
-## Testar sem token (mock)
+## Executar a demonstração
 
-1. Extraia o ZIP e abra um terminal na pasta `facebook-pulse`.
-2. Copie `.env.example` para `.env` (Linux: `cp .env.example .env`; PowerShell: `Copy-Item .env.example .env`).
-3. Deixe `FACEBOOK_MODE=mock`.
-4. Execute `docker compose up -d` e confira `docker compose ps`.
-5. Execute `mvn test` e depois `mvn compile exec:java`.
+```bash
+cp .env.example .env
+# mantenha FACEBOOK_MODE=mock para demonstrar sem credenciais
+# se já existir .env, edite-o em vez de sobrescrever suas configurações
+docker compose up -d
+mvn test
+mvn compile exec:java
+```
 
-Também pode iniciar com `bash run.sh` no Linux/macOS ou `./run.ps1` no PowerShell.
+Abra **http://localhost:8080**. O painel consulta `/api/events` a cada 2 segundos,
+mostra o estado do Streams, filtros por situação e as evidências de cada detecção.
+`WEB_PORT` altera a porta. O servidor escuta apenas na interface local.
+As dependências são baixadas pelo Maven na primeira execução.
+
+O primeiro ciclo mock gera palavras monitoradas, alto engajamento, tendência e
+concentração de posts. Após 30 segundos, o segundo ciclo gera crescimento rápido,
+post viral e sobreposição de intervalos de crescimento. São cinco posts distintos;
+atualizações não contam como novos posts. O mock é sintético e não acessa o Facebook.
+
 O Java lê `.env` automaticamente; variáveis do sistema têm prioridade.
-Espere o Kafka iniciar. Em caso de conexão recusada, confira `docker compose logs kafka`.
+Ctrl+C encerra a aplicação; `docker compose stop` para o broker.
+Os scripts `bash run.sh` e `./run.ps1` também iniciam a aplicação.
 
-O mock publica cinco posts distintos com OpenAI, incluindo um com 650 reações.
-Na segunda consulta, o primeiro post ganha 70 comentários. Os logs devem mostrar
-KEYWORD_DETECTED, HIGH_ENGAGEMENT, RAPID_GROWTH e TRENDING_TOPIC.
-Cada consumidor tem grupo próprio para receber os mesmos posts.
+## Requisitos e regras do Projeto 2
+
+| Requisito | Implementação | Critério padrão |
+| --- | --- | --- |
+| Evento composto da etapa 1 | `TRENDING_TOPIC` | 5 posts distintos com a mesma palavra em 10 min, cooldown de 10 min |
+| Nova situação 1 | `VIRAL_POST` | crescimento rápido e alto engajamento na mesma observação, correlacionados por join |
+| Nova situação 2 | `PAGE_ACTIVITY_BURST` | 5 posts distintos da mesma página em janela fixa de 10 min |
+| Nova situação 3 e Allen | `OVERLAPPING_GROWTH` | dois posts da mesma página com intervalos de crescimento na relação estrita overlaps |
+| Operações stateless | `filter`, `map`, `mapValues`, `flatMap`, `selectKey` | validação, normalização e criação dos eventos |
+| Operações stateful | `aggregate`, `join`, `TimeWindows`, `JoinWindows` | estado por post, palavra, página e janelas |
+| Arquitetura Web | servidor HTTP Java + HTML/CSS/JS | painel local com atualização automática |
+
+As regras simples da etapa 1 também foram migradas: `KEYWORD_DETECTED`,
+`HIGH_ENGAGEMENT` (reações ≥ 500 ou comentários ≥ 100) e `RAPID_GROWTH`
+(aumento ≥ 50 comentários entre observações consecutivas em até 10 minutos).
+Os consumidores antigos permanecem como referência, mas não são iniciados pela aplicação.
+
+### Álgebra de Allen
+
+Cada crescimento qualificado produz um intervalo `[observação anterior, observação atual]`.
+A regra usa explicitamente a relação **overlaps**, com três desigualdades estritas:
+
+```text
+início A < início B < fim A < fim B
+A: |----------------|
+B:       |----------------|
+```
+
+Um self-join por página encontra candidatos dentro da janela de crescimento.
+O predicado `PulseTopology.overlaps` confirma a relação e exclui o mesmo post.
+Intervalos iguais, contidos, apenas encostados (meets) e de páginas diferentes
+não atendem à regra. O alerta inclui os dois posts e as quatro extremidades.
+A observação do crescimento é discreta: o intervalo não afirma que os comentários
+chegaram a uma taxa constante entre consultas.
+
+### Arquitetura
+
+```text
+Facebook Graph API / Mock
+         ↓ FacebookProducer
+    facebook.posts
+         ↓ PulseTopology (Kafka Streams)
+    facebook.alerts + facebook.trends
+         ↓ OutputConsumer (read_committed)
+    console + projeção local dos 200 eventos mais recentes
+         ↓ GET /api/events
+    painel Web
+```
+
+A aplicação cria os três tópicos antes de iniciar. A chave de processamento de posts
+inclui página e post; Streams reparticiona por palavra ou página conforme necessário.
+O estado dos agregados e joins usa stores locais e changelogs do Kafka.
+`STREAMS_APPLICATION_ID` identifica a aplicação e seus offsets; mantenha-o para
+restaurar o processamento. `STREAMS_STATE_DIR` define o diretório local do estado.
+O cache dos stores fica desabilitado para preservar cada observação intermediária.
+O Streams usa `exactly_once_v2` e o consumidor do painel lê apenas transações confirmadas.
+
+As janelas usam **observadoEm** como tempo do evento. A tendência mantém uma janela
+móvel por palavra com posts distintos, sem renovar o instante da primeira ocorrência
+a cada snapshot repetido. A expiração é acionada pela chegada de novos eventos.
+O cooldown é persistido no agregado. Já a concentração por página usa janelas fixas
+alinhadas ao epoch, em intervalos `[início, fim)`, e emite uma vez por janela.
+Os joins e a janela fixa usam grace zero: dados atrasados além de sua janela podem
+ser descartados. Crescimento ignora observações repetidas ou anteriores ao último snapshot.
+
+Os limiares existentes do `.env` são reutilizados: `TREND_MIN_POSTS` e
+`TREND_WINDOW_MINUTES` também controlam a concentração por página;
+`RAPID_GROWTH_WINDOW_MINUTES` limita os intervalos de crescimento e os joins.
+
+## Testes e roteiro de apresentação
+
+`mvn test` executa os testes da integração Facebook simulada, da topologia real com
+`TopologyTestDriver` e do servidor HTTP. Não exige broker nem token. Os testes
+cobrem contagem distinta, expiração, cooldown, joins, timestamps atrasados, isolamento
+por página, overlaps e rejeição de meets, além do histórico limitado do painel.
+
+1. Inicie o Kafka e a aplicação em mock; abra o painel.
+2. Mostre a tendência formada por cinco publicações e a concentração por página.
+3. Aguarde o segundo ciclo e filtre por Post viral e Crescimentos sobrepostos.
+4. Abra “Ver evidências” e explique as extremidades dos intervalos de Allen.
+5. Mostre `PulseTopology.java` para identificar filters, maps, agregações e joins.
+
+O mock volta ao ciclo inicial quando a aplicação reinicia. Para uma nova demonstração
+com estado independente, use outro `STREAMS_APPLICATION_ID`; eventos antigos continuam
+nos tópicos e podem reaparecer no painel durante a leitura inicial.
 
 ## Conectar a Página real
 
@@ -54,47 +147,28 @@ Referências oficiais:
 - https://developers.facebook.com/docs/graph-api/reference/post/
 - https://www.postman.com/meta/facebook/request/bqfxwbp/get-access-tokens-of-pages-you-manage
 
-## Arquitetura e regras
+## Limitações
 
-Página → FacebookProducer → facebook.posts → consumidores.
-KeywordConsumer: palavra no texto → facebook.alerts (KEYWORD_DETECTED).
-EngagementConsumer: reações ≥ 500 OU comentários ≥ 100 → facebook.alerts (HIGH_ENGAGEMENT).
-GrowthConsumer: aumento de pelo menos 50 comentários entre duas observações em até 10 minutos
-→ facebook.alerts (RAPID_GROWTH).
-TrendDetectorConsumer: pelo menos 5 posts distintos com uma palavra, observados em 10 minutos
-→ facebook.trends (TRENDING_TOPIC). Atualizações do mesmo post não aumentam a contagem na janela.
-OutputConsumer lê alertas e tendências e imprime o JSON.
+- O Graph Client consulta apenas a primeira página dos últimos `FACEBOOK_LIMIT` posts
+  (máximo 100), sem histórico completo nem scraping.
+- Snapshots são republicados a cada consulta. Palavras e alto engajamento podem
+  emitir novamente; exactly-once do Streams não deduplica eventos enviados novamente pelo produtor.
+- O crescimento compara observações consecutivas, sem somar todo o crescimento na janela.
+- JSON inválido na entrada interrompe o Streams; não há fila de mensagens inválidas nesta versão.
+- O painel reconstrói sua projeção lendo os tópicos desde o início com grupo próprio;
+  apresenta os últimos 200 eventos recebidos, não um banco de dados histórico.
+- Agregados por post e palavra permanecem no estado local; para grandes volumes,
+  planeje expiração de chaves inativas, retenção e paginação do histórico.
+- O broker de demonstração não possui volume persistente; recriá-lo pode apagar eventos.
+  Não reutilize estado local antigo com um broker vazio; use novo application ID/diretório.
+- Acesso real depende do token autorizado da Página. Os testes automatizados usam dados simulados.
 
-Todos os limiares são configuráveis no `.env`. As reações substituem o score do Reddit.
-O estado é mantido em memória e reconstruído conforme os eventos forem consumidos.
-As janelas usam o instante da observação, não necessariamente o instante da publicação.
-O broker desta demonstração usa uma partição por tópico para a agregação global de tendências.
-Não aumente partições sem adaptar esse processamento.
+Referência técnica: [DSL do Kafka Streams](https://kafka.apache.org/documentation/streams/developer-guide/dsl-api/).
 
-## Teste real controlado
+## Validação realizada
 
-Publique na sua Página cinco posts distintos contendo uma palavra monitorada (por exemplo OpenAI).
-Inicie em modo graph: deve surgir KEYWORD_DETECTED e, ao ler os cinco posts, TRENDING_TOPIC.
-Para alto engajamento, reduza temporariamente os limiares para valores demonstráveis.
-Para crescimento, defina RAPID_GROWTH_COMMENTS=1, aguarde uma observação e depois adicione um comentário.
-Os valores originais não exigem criar centenas de interações: o mock demonstra esses cenários.
-
-## Limitações e erros
-
-- Consulta apenas a primeira página dos últimos FACEBOOK_LIMIT posts (máximo 100); posts antigos
-  fora desse lote não são acompanhados. Não é um coletor histórico completo.
-- Republica snapshots a cada consulta para acompanhar alterações. Alertas de palavras e engajamento
-  podem se repetir. A tendência tem cooldown configurável; entrega não é exatamente uma vez.
-- O crescimento compara observações consecutivas, não soma todo o crescimento em uma janela.
-- Contagens ausentes são reportadas como erro, não como zero.
-- HTTP 401/erro 190: token inválido/expirado. Erros 10/200: conferir permissões e acesso.
-- HTTP 429/erros 4/17: aumentar intervalo de consulta. O polling retenta no próximo ciclo.
-- Os testes automatizados usam respostas simuladas; acesso real exige seu token autorizado.
-
-Ctrl+C encerra a aplicação. `docker compose down` encerra o broker.
-O broker não possui volume persistente nesta versão; recriá-lo pode apagar os eventos.
-
-## Validação desta entrega
-
-Compilação em Java 17 e quatro testes de parsing, dados ausentes, mock e validação de credenciais passaram.
-Os containers Kafka e a API real não foram executados neste ambiente.
+15 testes passaram (4 do cliente Facebook, 10 da topologia e 1 do servidor HTTP),
+com Java 21 e compilação configurada para Java 17. O fluxo com broker Kafka local e
+produtor mock confirmou os sete tipos de evento na API, com Streams em RUNNING.
+A sintaxe do JavaScript foi verificada com Node; a aparência do painel ainda precisa
+de conferência em navegador, indisponível no ambiente de execução.
