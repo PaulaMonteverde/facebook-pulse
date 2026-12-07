@@ -107,7 +107,7 @@ public final class PulseTopology {
         KStream<String, Growth> byPage = growth.selectKey((k, g) -> g.post().pageId())
                 .repartition(Repartitioned.with(Serdes.String(), growthSerde));
         alerts(byPage.join(byPage, (a, d) -> overlaps(a, d) ? new AlertEvent("OVERLAPPING_GROWTH",
-                        a.post().postId(), a.post().pageId(), "Dois posts com intervalos de crescimento sobrepostos (Allen)",
+                        a.post().postId(), a.post().pageId(), "Dois posts com intervalos de crescimento sobrepostos",
                         d.end(), Map.of("relacao", "overlaps", "postA", a.post().postId(), "postB", d.post().postId(),
                         "inicioA", a.start().toString(), "fimA", a.end().toString(),
                         "inicioB", d.start().toString(), "fimB", d.end().toString())) : null,
