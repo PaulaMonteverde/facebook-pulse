@@ -12,5 +12,5 @@ public record AlertEvent(
         Map<String, Object> detalhes
 ) {
     @com.fasterxml.jackson.annotation.JsonProperty("classificacao")
-    public String classificacao() { return "COMPLEXO"; }
+    public String classificacao() { return "COMPOSTO"; }
 }

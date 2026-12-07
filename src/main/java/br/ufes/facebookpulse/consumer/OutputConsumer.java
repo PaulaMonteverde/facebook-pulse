@@ -21,7 +21,7 @@ public final class OutputConsumer implements Runnable {
     @Override
     public void run() {
         try (KafkaConsumer<String, String> consumer = KafkaSupport.consumer(config.bootstrapServers(), config.dashboardGroup())) {
-            consumer.subscribe(List.of(KafkaSupport.PRIMITIVES_TOPIC, KafkaSupport.ALERTS_TOPIC, KafkaSupport.TRENDS_TOPIC), new org.apache.kafka.clients.consumer.ConsumerRebalanceListener() {
+            consumer.subscribe(List.of(KafkaSupport.NEW_POSTS_TOPIC, KafkaSupport.ALERTS_TOPIC, KafkaSupport.TRENDS_TOPIC), new org.apache.kafka.clients.consumer.ConsumerRebalanceListener() {
                 @Override public void onPartitionsRevoked(java.util.Collection<org.apache.kafka.common.TopicPartition> partitions) { }
                 @Override public void onPartitionsAssigned(java.util.Collection<org.apache.kafka.common.TopicPartition> partitions) {
                     consumer.seekToBeginning(partitions);
@@ -31,8 +31,7 @@ public final class OutputConsumer implements Runnable {
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(1));
                 for (ConsumerRecord<String, String> record : records) {
                     dashboard.accept(record.topic(), record.value());
-                    String icon = record.topic().equals(KafkaSupport.PRIMITIVES_TOPIC) ? "[SIMPLES]" : "[COMPLEXO]";
-                    System.out.printf("%s topic=%s partition=%d offset=%d key=%s%n%s%n%n", icon, record.topic(), record.partition(), record.offset(), record.key(), record.value());
+                    System.out.printf("[COMPOSTO] topic=%s partition=%d offset=%d key=%s%n%s%n%n", record.topic(), record.partition(), record.offset(), record.key(), record.value());
                 }
             }
         } catch (org.apache.kafka.common.errors.InterruptException e) {

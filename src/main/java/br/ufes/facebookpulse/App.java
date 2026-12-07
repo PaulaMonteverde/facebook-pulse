@@ -113,7 +113,7 @@ public final class App {
     public static void createTopics(AppConfig c) throws Exception {
         try (Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, c.bootstrapServers(),
                 AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 60000))) {
-            var names = List.of(KafkaSupport.POSTS_TOPIC, KafkaSupport.PRIMITIVES_TOPIC,
+            var names = List.of(KafkaSupport.POSTS_TOPIC, KafkaSupport.NEW_POSTS_TOPIC,
                     KafkaSupport.ALERTS_TOPIC, KafkaSupport.TRENDS_TOPIC);
             var topics = names.stream().map(name -> new NewTopic(name, c.topicPartitions(), c.replicationFactor())
                     .configs(Map.of("min.insync.replicas", c.replicationFactor() >= 3 ? "2" : "1"))).toList();

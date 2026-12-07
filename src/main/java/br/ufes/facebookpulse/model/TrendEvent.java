@@ -13,5 +13,5 @@ public record TrendEvent(
         Instant detectadoEm
 ) {
     @com.fasterxml.jackson.annotation.JsonProperty("classificacao")
-    public String classificacao() { return "COMPLEXO"; }
+    public String classificacao() { return "COMPOSTO"; }
 }

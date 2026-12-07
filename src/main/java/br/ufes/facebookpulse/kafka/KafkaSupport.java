@@ -10,7 +10,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import java.util.Properties;
 
 public final class KafkaSupport {
-    public static final String PRIMITIVES_TOPIC = "facebook.primitives";
+    public static final String NEW_POSTS_TOPIC = "facebook.new_posts";
     public static final String POSTS_TOPIC = "facebook.posts";
     public static final String ALERTS_TOPIC = "facebook.alerts";
     public static final String TRENDS_TOPIC = "facebook.trends";

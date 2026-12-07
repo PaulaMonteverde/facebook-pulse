@@ -57,7 +57,7 @@ class DistributedIntegrationTest {
         var d=description(admin);
         return d!=null && d.members().size()==expected && d.members().stream().allMatch(m->
                 m.assignment().topicPartitions().stream().anyMatch(p->p.topic().equals(KafkaSupport.POSTS_TOPIC)
-                        ||p.topic().equals(KafkaSupport.PRIMITIVES_TOPIC)));
+                        ||p.topic().equals(KafkaSupport.NEW_POSTS_TOPIC)));
     }
     FacebookPostEvent post(String page,int index,int seconds,int comments) {
         Instant base=Instant.parse("2026-12-06T12:00:00Z");
@@ -69,7 +69,7 @@ class DistributedIntegrationTest {
         var m=producer.send(new ProducerRecord<>(KafkaSupport.POSTS_TOPIC,p.pageId(),Json.write(p))).get(15,TimeUnit.SECONDS);
         System.out.printf("SMOKE producer page=%s partition=%d offset=%d%n",p.pageId(),m.partition(),m.offset());
     }
-    @Test void distributesTasksDetectsBothClassesAndRestoresDeduplicationAfterFailover() throws Exception {
+    @Test void distributesTasksDetectsAllSituationsAndRestoresDeduplicationAfterFailover() throws Exception {
         assertTrue(Files.exists(Path.of("target/facebook-pulse-1.0.0.jar")),"Execute mvn package primeiro");
         try(Admin admin=Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,bootstrap));
             var producer1=KafkaSupport.producer(bootstrap);var producer2=KafkaSupport.producer(bootstrap);
@@ -80,7 +80,7 @@ class DistributedIntegrationTest {
             var assignment=description(admin);
             Files.writeString(evidence.resolve("assignment.txt"),assignment.toString());
             System.out.println("SMOKE DISTRIBUTION "+assignment);
-            var topics=List.of(KafkaSupport.POSTS_TOPIC,KafkaSupport.PRIMITIVES_TOPIC,KafkaSupport.ALERTS_TOPIC,KafkaSupport.TRENDS_TOPIC);
+            var topics=List.of(KafkaSupport.POSTS_TOPIC,KafkaSupport.NEW_POSTS_TOPIC,KafkaSupport.ALERTS_TOPIC,KafkaSupport.TRENDS_TOPIC);
             for(var topic:admin.describeTopics(topics).allTopicNames().get(30,TimeUnit.SECONDS).values()) {
                 assertEquals(6,topic.partitions().size());
                 for(var partition:topic.partitions()) {assertEquals(3,partition.replicas().size());assertEquals(3,partition.isr().size());}
@@ -91,7 +91,7 @@ class DistributedIntegrationTest {
                 String page=run+"-page-"+n;
                 pages.putIfAbsent(Utils.toPositive(Utils.murmur2(page.getBytes(StandardCharsets.UTF_8)))%6,page);
             }
-            output.subscribe(List.of(KafkaSupport.PRIMITIVES_TOPIC,KafkaSupport.ALERTS_TOPIC,KafkaSupport.TRENDS_TOPIC));
+            output.subscribe(List.of(KafkaSupport.NEW_POSTS_TOPIC,KafkaSupport.ALERTS_TOPIC,KafkaSupport.TRENDS_TOPIC));
             for(var entry:pages.entrySet()) {
                 var producer=entry.getKey()%2==0?producer1:producer2;
                 for(int i=0;i<5;i++)send(producer,post(entry.getValue(),i,i,0));
@@ -119,7 +119,7 @@ class DistributedIntegrationTest {
             JsonNode snapshot=Json.read(dashboard.snapshot(),JsonNode.class);
             assertTrue(snapshot.path("events").size()>0);
             Files.writeString(evidence.resolve("results.json"),Json.write(Map.of("brokers",3,"partitions",6,
-                    "replicas",3,"types",types,"uniquePrimitives",ids.size(),"duplicates",duplicateIds,
+                    "replicas",3,"types",types,"uniqueNewPosts",ids.size(),"duplicates",duplicateIds,
                     "failover","passed","workerPids",processes.stream().map(Process::pid).toList())));
             System.out.println("SMOKE PASSED "+evidence.toAbsolutePath());
         } finally {
@@ -135,7 +135,7 @@ class DistributedIntegrationTest {
                     ||event.path("pageId").asText().startsWith(run);
             if(!ours)continue;
             String type=event.path("tipo").asText();types.add(type);
-            assertEquals(type.equals("NEW_POST")?"SIMPLES":"COMPLEXO",event.path("classificacao").asText());
+            assertEquals("COMPOSTO",event.path("classificacao").asText());
             if(type.equals("NEW_POST")&&!ids.add(event.path("eventId").asText()))duplicates.add(event.path("eventId").asText());
             dashboard.accept(record.topic(),record.value());
         }

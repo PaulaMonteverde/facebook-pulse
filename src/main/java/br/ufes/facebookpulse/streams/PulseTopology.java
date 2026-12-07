@@ -39,20 +39,20 @@ public final class PulseTopology {
                         Materialized.<String, History, org.apache.kafka.streams.state.KeyValueStore<org.apache.kafka.common.utils.Bytes, byte[]>>as("observations-by-post")
                                 .withKeySerde(Serdes.String()).withValueSerde(new JsonSerde<>(History.class)))
                 .toStream().filter((key, state) -> state.emit());
-        history.filter((key, state) -> state.first()).mapValues(state -> PrimitiveEvent.newPost(state.latest()))
+        history.filter((key, state) -> state.first()).mapValues(state -> NewPostEvent.newPost(state.latest()))
                 .selectKey((key, event) -> event.pageId()).mapValues(Json::write)
-                .to(KafkaSupport.PRIMITIVES_TOPIC, Produced.with(Serdes.String(), Serdes.String()));
+                .to(KafkaSupport.NEW_POSTS_TOPIC, Produced.with(Serdes.String(), Serdes.String()));
 
-        // Primitive occurrences cross Kafka before feeding the composition rules.
-        KStream<String, FacebookPostEvent> newPosts = b.stream(KafkaSupport.PRIMITIVES_TOPIC,
-                Consumed.with(Serdes.String(), new JsonSerde<>(PrimitiveEvent.class))
+        // First post detections cross Kafka before feeding downstream monitoring rules.
+        KStream<String, FacebookPostEvent> newPosts = b.stream(KafkaSupport.NEW_POSTS_TOPIC,
+                Consumed.with(Serdes.String(), new JsonSerde<>(NewPostEvent.class))
                         .withTimestampExtractor((record, partitionTime) -> {
-                            var event = (PrimitiveEvent) record.value();
+                            var event = (NewPostEvent) record.value();
                             return event == null || event.detectadoEm() == null ? Math.max(0, record.timestamp())
                                     : event.detectadoEm().toEpochMilli();
                         }))
                 .filter((key, event) -> event != null && "NEW_POST".equals(event.tipo()) && valid(event.post()))
-                .mapValues(PrimitiveEvent::post).selectKey((key, post) -> post.pageId() + "/" + post.postId());
+                .mapValues(NewPostEvent::post).selectKey((key, post) -> post.pageId() + "/" + post.postId());
 
         KStream<String, FacebookPostEvent> high = history.mapValues(History::latest).filter((key, p) -> high(p, c));
         alerts(history.filter((key, state) -> state.highEntered()).mapValues(state -> {
